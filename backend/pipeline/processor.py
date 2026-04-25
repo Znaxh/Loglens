@@ -6,7 +6,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -46,17 +46,27 @@ class AnalysisResult:
 class LogProcessor:
     """
     Full pipeline: parse → anomalies → clusters → timeline → root causes → stats.
+    Accepts an optional progress_callback(step_name, step_index) to report progress.
     """
 
-    def process(self, log_text: str) -> AnalysisResult:
+    def process(
+        self,
+        log_text: str,
+        progress_callback: Callable[[str, int], None] | None = None,
+    ) -> AnalysisResult:
         t0 = time.perf_counter()
         lines = log_text.splitlines()
         total_lines = len(lines)
+
+        def _progress(step: str, idx: int):
+            if progress_callback:
+                progress_callback(step, idx)
 
         entries: list[Any] = []
         source = LogSource.UNKNOWN
         skipped = 0
 
+        _progress("parsing", 0)
         try:
             entries, source, skipped = detect_and_parse(log_text)
             logger.info(
@@ -76,6 +86,7 @@ class LogProcessor:
         )
 
         anomalies: list[Anomaly] = []
+        _progress("anomalies", 1)
         try:
             t1 = time.perf_counter()
             anomalies = AnomalyDetector().detect(entries)
@@ -88,6 +99,7 @@ class LogProcessor:
             logger.exception("pipeline_anomalies_failed")
 
         clusters: list[ErrorCluster] = []
+        _progress("clustering", 2)
         try:
             t1 = time.perf_counter()
             clusters = ErrorClusterer().cluster(entries)
@@ -100,6 +112,7 @@ class LogProcessor:
             logger.exception("pipeline_clusters_failed")
 
         timeline: list[TimelineEvent] = []
+        _progress("timeline", 3)
         try:
             t1 = time.perf_counter()
             timeline = TimelineBuilder().build(entries, anomalies)
@@ -112,6 +125,7 @@ class LogProcessor:
             logger.exception("pipeline_timeline_failed")
 
         root_causes: list[RootCause] = []
+        _progress("root_cause", 4)
         try:
             t1 = time.perf_counter()
             root_causes = RootCauseAnalyzer().analyze(entries, anomalies, clusters)
@@ -139,6 +153,7 @@ class LogProcessor:
         ]
         top5 = [m for m, _ in Counter(err_msgs).most_common(5)]
 
+        _progress("report", 5)
         elapsed_ms = (time.perf_counter() - t0) * 1000
 
         return AnalysisResult(
@@ -159,5 +174,16 @@ class LogProcessor:
             pipeline_version=prompts.VERSION,
         )
 
-    async def aprocess(self, log_text: str) -> AnalysisResult:
+    async def aprocess(
+        self,
+        log_text: str,
+        progress_callback: Callable[[str, int], None] | None = None,
+    ) -> AnalysisResult:
+        loop = asyncio.get_event_loop()
+
+        if progress_callback:
+            def threadsafe_cb(step: str, idx: int):
+                loop.call_soon_threadsafe(progress_callback, step, idx)
+            return await asyncio.to_thread(self.process, log_text, threadsafe_cb)
+
         return await asyncio.to_thread(self.process, log_text)

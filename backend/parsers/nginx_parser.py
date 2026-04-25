@@ -1,7 +1,7 @@
 """Nginx access and error log parser."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 import structlog
 
 from parsers.base_parser import BaseParser, LogEntry, LogLevel, LogSource
@@ -24,7 +24,9 @@ _ERROR = re.compile(
 def _parse_nginx_time(s: str) -> datetime | None:
     """Parse Nginx access log time: 10/Oct/2000:13:55:36 -0700"""
     try:
-        return datetime.strptime(s, "%d/%b/%Y:%H:%M:%S %z")
+        ts = datetime.strptime(s, "%d/%b/%Y:%H:%M:%S %z")
+        # Normalize to naive UTC so access/error entries are comparable.
+        return ts.astimezone(timezone.utc).replace(tzinfo=None)
     except ValueError:
         try:
             return datetime.strptime(s, "%d/%b/%Y:%H:%M:%S")
