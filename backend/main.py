@@ -108,6 +108,12 @@ async def add_request_id(request: Request, call_next):
     return response
 
 
+@app.get("/")
+async def root():
+    """Railway/edge checks often hit `/`; return 200 so the proxy does not see a failed upstream."""
+    return {"service": "loglens", "ok": True}
+
+
 @app.get("/api/health")
 async def health():
     return {
